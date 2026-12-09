@@ -18,11 +18,17 @@
 // Env lain: PORT (default 8788), UPSTREAM (default http://127.0.0.1:8787/render/mcp)
 
 import http from 'node:http';
+import { createReadStream, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, normalize, sep } from 'node:path';
 
 const UPSTREAM = process.env.UPSTREAM || 'http://127.0.0.1:8787/render/mcp';
 const HEALTH = process.env.HEALTH || 'http://127.0.0.1:8787/healthz';
 const PORT = Number(process.env.PORT || 8788);
 const KEY = (process.env.MCP_KEY || '').trim();
+
+// Hasil render disajikan di /files/<nama> supaya bisa ditarik dari HP.
+const OUT = process.env.OUT || join(homedir(), 'render-node', 'out');
 
 // Method JSON-RPC yang boleh lewat tanpa key. Sengaja tidak ada `tools/call`,
 // `tools/list`, `resources/*`, `prompts/*`, `logging/*`.
@@ -69,6 +75,50 @@ const reply = (res, status, message) => {
   res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message }, id: null }));
 };
 
+// Menyajikan satu file hasil render dari OUT, dengan dukungan Range
+// (biar bisa di-stream dan di-download dari HP).
+const sendFile = (req, res, name) => {
+  const file = normalize(join(OUT, name));
+  if (!file.startsWith(normalize(OUT) + sep)) return reply(res, 403, 'Forbidden');
+
+  let size = 0;
+  try {
+    size = statSync(file).size;
+  } catch {
+    return reply(res, 404, `File tidak ada: ${name}`);
+  }
+
+  const type = file.endsWith('.mp4')
+    ? 'video/mp4'
+    : file.endsWith('.png')
+      ? 'image/png'
+      : file.endsWith('.jpg') || file.endsWith('.jpeg')
+        ? 'image/jpeg'
+        : 'application/octet-stream';
+
+  const range = req.headers.range;
+  if (range) {
+    const [from, to] = String(range).replace('bytes=', '').split('-');
+    const start = Number(from || 0);
+    const end = to ? Number(to) : size - 1;
+    res.writeHead(206, {
+      'content-type': type,
+      'content-range': `bytes ${start}-${end}/${size}`,
+      'accept-ranges': 'bytes',
+      'content-length': end - start + 1,
+    });
+    createReadStream(file, { start, end }).pipe(res);
+    return;
+  }
+
+  res.writeHead(200, {
+    'content-type': type,
+    'content-length': size,
+    'accept-ranges': 'bytes',
+  });
+  createReadStream(file).pipe(res);
+};
+
 // Header hop-by-hop tidak boleh diteruskan.
 const HOP = new Set([
   'host',
@@ -113,6 +163,11 @@ const handle = async (req, res, body) => {
 
   const authed = isAuthed(req);
   log(req.method, path, method || '-', authed ? 'key' : 'nokey', `${body.length}B`);
+
+  if (path.startsWith('/files/')) {
+    if (!authed) return reply(res, 401, 'Unauthorized: API key hilang atau salah.');
+    return sendFile(req, res, decodeURIComponent(path.slice('/files/'.length)));
+  }
 
   if (target === UPSTREAM && !authed && !OPEN_METHODS.has(method)) {
     return reply(res, 401, 'Unauthorized: API key hilang atau salah.');
