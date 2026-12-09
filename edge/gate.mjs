@@ -20,6 +20,7 @@
 import http from 'node:http';
 
 const UPSTREAM = process.env.UPSTREAM || 'http://127.0.0.1:8787/render/mcp';
+const HEALTH = process.env.HEALTH || 'http://127.0.0.1:8787/healthz';
 const PORT = Number(process.env.PORT || 8788);
 const KEY = (process.env.MCP_KEY || '').trim();
 
@@ -81,10 +82,13 @@ const handle = async (req, res, body) => {
     method = '';
   }
 
-  const authed = isAuthed(req);
-  log(req.method, method || '-', authed ? 'key' : 'nokey', `${body.length}B`);
+  const path = new URL(req.url || '/', 'http://gate').pathname;
+  const target = path === '/healthz' ? HEALTH : UPSTREAM;
 
-  if (!authed && !OPEN_METHODS.has(method)) {
+  const authed = isAuthed(req);
+  log(req.method, path, method || '-', authed ? 'key' : 'nokey', `${body.length}B`);
+
+  if (target === UPSTREAM && !authed && !OPEN_METHODS.has(method)) {
     return reply(res, 401, 'Unauthorized: API key hilang atau salah.');
   }
 
@@ -93,7 +97,7 @@ const handle = async (req, res, body) => {
 
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      const upstream = await fetch(UPSTREAM, {
+      const upstream = await fetch(target, {
         method: req.method,
         headers,
         body: hasBody ? body : undefined,
