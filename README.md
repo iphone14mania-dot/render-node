@@ -6,7 +6,7 @@ iPhone lewat MCP di atas Tailscale — dipakai untuk render animasi penuh.
 ## Kirim ini ke agent di laptop (Muse)
 
 ```
-Clone https://github.com/iphone14mania-dot/render-node (private, pakai akun GitHub gw),
+Clone https://github.com/iphone14mania-dot/render-node
 baca MISSION.md dan kerjakan semua langkahnya sampai selesai.
 Balas dengan dua baris: SERVER URL dan STATUS.
 ```
