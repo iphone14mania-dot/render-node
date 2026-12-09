@@ -26,7 +26,15 @@ const KEY = (process.env.MCP_KEY || '').trim();
 
 // Method JSON-RPC yang boleh lewat tanpa key. Sengaja tidak ada `tools/call`,
 // `tools/list`, `resources/*`, `prompts/*`, `logging/*`.
-const OPEN_METHODS = new Set(['initialize', 'notifications/initialized', 'ping']);
+//
+// `server/discover` wajib ikut: klien MCP versi baru memanggilnya lebih dulu
+// (protokol 2026-07-28), sama seperti `initialize`, sebelum key dipakai.
+const OPEN_METHODS = new Set([
+  'initialize',
+  'notifications/initialized',
+  'server/discover',
+  'ping',
+]);
 
 const log = (...parts) => {
   try {
@@ -61,15 +69,33 @@ const reply = (res, status, message) => {
   res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message }, id: null }));
 };
 
+// Header hop-by-hop tidak boleh diteruskan.
+const HOP = new Set([
+  'host',
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  'content-length',
+]);
+
 const forwardHeaders = (req) => {
-  const headers = {
-    authorization: `Bearer ${KEY}`,
-    accept: 'application/json, text/event-stream',
-    'content-type': req.headers['content-type'] || 'application/json',
-  };
-  if (req.headers['mcp-session-id']) headers['mcp-session-id'] = req.headers['mcp-session-id'];
-  if (req.headers['mcp-protocol-version']) {
-    headers['mcp-protocol-version'] = req.headers['mcp-protocol-version'];
+  const headers = {};
+  for (const [name, value] of Object.entries(req.headers)) {
+    if (HOP.has(name) || value === undefined) continue;
+    headers[name] = value;
+  }
+  // Semua header `mcp-*` (mcp-method, mcp-name, mcp-session-id,
+  // mcp-protocol-version) harus ikut apa adanya: protokol 2026-07-28 memakai
+  // `mcp-method`, dan supergateway menolak dengan -32020 kalau hilang/beda.
+  headers.authorization = `Bearer ${KEY}`;
+  if (!headers.accept) headers.accept = 'application/json, text/event-stream';
+  if (!headers['content-type'] && req.method !== 'GET' && req.method !== 'HEAD') {
+    headers['content-type'] = 'application/json';
   }
   return headers;
 };
@@ -104,6 +130,13 @@ const handle = async (req, res, body) => {
       });
 
       const out = { 'cache-control': 'no-cache' };
+      for (const [name, value] of upstream.headers) {
+        // fetch sudah membuka kompresi, jadi header itu tidak boleh ikut.
+        if (name === 'content-length' || name === 'content-encoding' || name === 'transfer-encoding') {
+          continue;
+        }
+        out[name] = value;
+      }
       const type = upstream.headers.get('content-type');
       if (type) out['content-type'] = type;
       const session = upstream.headers.get('mcp-session-id');
